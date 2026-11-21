@@ -1,0 +1,166 @@
+{{/*
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{/*
+Liveness and readiness answer different questions and must not share an
+endpoint. /healthcheck is served by the uwsgi request workers, so it can only
+be answered while a worker is free. A saturated worker pool is a readiness
+condition (take the replica out of rotation until it drains), not a liveness
+one (kill it).
+
+Liveness therefore asks the uwsgi master through its stats socket
+(conf.aetos_api_uwsgi.uwsgi.stats), which the master serves independently of
+the workers. Readiness keeps /healthcheck.
+*/}}
+{{- define "aetosApiLivenessProbeTemplate" }}
+httpGet:
+  scheme: {{ tuple "metric-storage" "service" "api" . | include "helm-toolkit.endpoints.keystone_endpoint_scheme_lookup" | upper }}
+  path: /
+  {{- if index .Values.pod.probes.api "aetos-api" "liveness" "port" }}
+  port: {{ index .Values.pod.probes.api "aetos-api" "liveness" "port" }}
+  {{- else }}
+  port: {{ tuple "metric-storage" "service" "api" . | include "helm-toolkit.endpoints.endpoint_port_lookup" }}
+  {{- end }}
+{{- end }}
+
+{{- define "aetosApiReadinessProbeTemplate" }}
+httpGet:
+  scheme: {{ tuple "metric-storage" "service" "api" . | include "helm-toolkit.endpoints.keystone_endpoint_scheme_lookup" | upper }}
+  path: {{ tuple "metric-storage" "healthcheck" "internal" . | include "helm-toolkit.endpoints.keystone_endpoint_path_lookup" }}
+  port: {{ tuple "metric-storage" "service" "api" . | include "helm-toolkit.endpoints.endpoint_port_lookup" }}
+{{- end }}
+
+{{- if .Values.manifests.deployment_api }}
+{{- $envAll := . }}
+
+{{- $mounts_aetos_api := .Values.pod.mounts.aetos_api.aetos_api }}
+{{- $mounts_aetos_api_init := .Values.pod.mounts.aetos_api.init_container }}
+{{- $etcSources := .Values.pod.etcSources.aetos_api }}
+
+{{- $serviceAccountName := "aetos-api" }}
+{{ tuple $envAll "api" $serviceAccountName | include "helm-toolkit.snippets.kubernetes_pod_rbac_serviceaccount" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aetos-api
+  annotations:
+    {{ tuple $envAll | include "helm-toolkit.snippets.release_uuid" }}
+  labels:
+{{ tuple $envAll "aetos" "api" | include "helm-toolkit.snippets.kubernetes_metadata_labels" | indent 4 }}
+spec:
+  replicas: {{ .Values.pod.replicas.api }}
+  selector:
+    matchLabels:
+{{ tuple $envAll "aetos" "api" | include "helm-toolkit.snippets.kubernetes_metadata_labels" | indent 6 }}
+{{ tuple $envAll | include "helm-toolkit.snippets.kubernetes_upgrades_deployment" | indent 2 }}
+  template:
+    metadata:
+      labels:
+{{ tuple $envAll "aetos" "api" | include "helm-toolkit.snippets.kubernetes_metadata_labels" | indent 8 }}
+      annotations:
+{{ tuple $envAll | include "helm-toolkit.snippets.release_uuid" | indent 8 }}
+        configmap-bin-hash: {{ tuple "configmap-bin.yaml" . | include "helm-toolkit.utils.hash" }}
+        secret-etc-hash: {{ tuple "secret-etc.yaml" . | include "helm-toolkit.utils.hash" }}
+{{ tuple "aetos_api" . | include "helm-toolkit.snippets.custom_pod_annotations" | indent 8 }}
+    spec:
+      serviceAccountName: {{ $serviceAccountName }}
+{{ dict "envAll" $envAll "application" "aetos" | include "helm-toolkit.snippets.kubernetes_pod_security_context" | indent 6 }}
+      affinity:
+{{ tuple $envAll "aetos" "api" | include "helm-toolkit.snippets.kubernetes_pod_anti_affinity" | indent 8 }}
+      nodeSelector:
+        {{ .Values.labels.api.node_selector_key }}: {{ .Values.labels.api.node_selector_value }}
+{{ if $envAll.Values.pod.tolerations.aetos.enabled }}
+{{ tuple $envAll "aetos" | include "helm-toolkit.snippets.kubernetes_tolerations" | indent 6 }}
+{{ end }}
+      terminationGracePeriodSeconds: {{ .Values.pod.lifecycle.termination_grace_period.api.timeout | default "30" }}
+      initContainers:
+{{ tuple $envAll "api" $mounts_aetos_api_init | include "helm-toolkit.snippets.kubernetes_entrypoint_init_container" | indent 8 }}
+      containers:
+        - name: aetos-api
+{{ tuple $envAll "aetos_api" | include "helm-toolkit.snippets.image" | indent 10 }}
+{{ tuple $envAll $envAll.Values.pod.resources.api | include "helm-toolkit.snippets.kubernetes_resources" | indent 10 }}
+{{ dict "envAll" $envAll "application" "aetos" "container" "aetos_api" | include "helm-toolkit.snippets.kubernetes_container_security_context" | indent 10 }}
+          command:
+            - uwsgi
+            - --ini
+            - /etc/aetos/aetos-api-uwsgi.ini
+{{- if .Values.secrets.tls.ca }}
+          env:
+            - name: REQUESTS_CA_BUNDLE
+              value: "/etc/ssl/certs/openstack-helm.crt"
+{{- end }}
+          ports:
+            - name: ae-api
+              containerPort: {{ tuple "metric-storage" "service" "api" . | include "helm-toolkit.endpoints.endpoint_port_lookup" }}
+{{ dict "envAll" $envAll "component" "api" "container" "aetos-api" "type" "readiness" "probeTemplate" (include "aetosApiReadinessProbeTemplate" $envAll | fromYaml) | include "helm-toolkit.snippets.kubernetes_probe" | indent 10 }}
+{{ dict "envAll" $envAll "component" "api" "container" "aetos-api" "type" "liveness" "probeTemplate" (include "aetosApiLivenessProbeTemplate" $envAll | fromYaml) | include "helm-toolkit.snippets.kubernetes_probe" | indent 10 }}
+          volumeMounts:
+            - name: pod-tmp
+              mountPath: /tmp
+            - name: pod-etc-aetos
+              mountPath: /etc/aetos
+            - name: aetos-etc
+              mountPath: /etc/aetos/aetos-api-uwsgi.ini
+              subPath: aetos-api-uwsgi.ini
+              readOnly: true
+            - name: aetos-etc
+              mountPath: /etc/aetos/aetos.conf
+              subPath: aetos.conf
+              readOnly: true
+            - name: aetos-etc-snippets
+              mountPath: /etc/aetos/aetos.conf.d/
+              readOnly: true
+            {{- if .Values.conf.aetos.DEFAULT.log_config_append }}
+            - name: aetos-etc
+              mountPath: {{ .Values.conf.aetos.DEFAULT.log_config_append }}
+              subPath: {{ base .Values.conf.aetos.DEFAULT.log_config_append }}
+              readOnly: true
+            {{- end }}
+            - name: aetos-etc
+              mountPath: /etc/aetos/api-paste.ini
+              subPath: api-paste.ini
+              readOnly: true
+            - name: aetos-etc
+              mountPath: /etc/aetos/policy.yaml
+              subPath: policy.yaml
+              readOnly: true
+{{- dict "enabled" (not (empty .Values.secrets.tls.ca)) "name" .Values.secrets.tls.ca | include "helm-toolkit.snippets.tls_volume_mount" | indent 12 }}
+{{ if $mounts_aetos_api.volumeMounts }}{{ toYaml $mounts_aetos_api.volumeMounts | indent 12 }}{{ end }}
+{{- range $extraContainer := $envAll.Values.pod.extraContainers.aetos_api }}
+        - {{ tpl (toYaml $extraContainer) $envAll | indent 10 | trim }}
+{{- end }}
+      volumes:
+        - name: pod-tmp
+          emptyDir: {}
+        - name: pod-etc-aetos
+          emptyDir: {}
+        - name: aetos-etc
+          secret:
+            secretName: aetos-etc
+            defaultMode: 0444
+        - name: aetos-etc-snippets
+{{- if $etcSources }}
+          projected:
+            sources:
+{{ toYaml $etcSources | indent 14 }}
+{{- else }}
+          emptyDir: {}
+{{ end }}
+{{- dict "enabled" (not (empty .Values.secrets.tls.ca)) "name" .Values.secrets.tls.ca | include "helm-toolkit.snippets.tls_volume" | indent 8 }}
+{{ if $mounts_aetos_api.volumes }}{{ toYaml $mounts_aetos_api.volumes | indent 8 }}{{ end }}
+{{- range $extraVolume := $envAll.Values.pod.extraVolumes.aetos_api }}
+        - {{ tpl (toYaml $extraVolume) $envAll | indent 10 | trim }}
+{{- end }}
+{{- end }}

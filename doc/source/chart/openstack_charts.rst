@@ -4,6 +4,7 @@ OpenStack charts options
 .. toctree::
     :maxdepth: 2
 
+    aetos
     aodh
     barbican
     blazar

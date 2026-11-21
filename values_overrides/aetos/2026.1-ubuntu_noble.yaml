@@ -1,0 +1,8 @@
+---
+images:
+  tags:
+    ks_user: quay.io/airshipit/openstack-client:2026.1-ubuntu_noble
+    ks_service: quay.io/airshipit/openstack-client:2026.1-ubuntu_noble
+    ks_endpoints: quay.io/airshipit/openstack-client:2026.1-ubuntu_noble
+    aetos_api: quay.io/airshipit/aetos:2026.1-ubuntu_noble
+...

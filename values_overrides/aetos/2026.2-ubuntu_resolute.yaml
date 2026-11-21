@@ -1,0 +1,8 @@
+---
+images:
+  tags:
+    ks_user: quay.io/airshipit/openstack-client:2026.2-ubuntu_resolute
+    ks_service: quay.io/airshipit/openstack-client:2026.2-ubuntu_resolute
+    ks_endpoints: quay.io/airshipit/openstack-client:2026.2-ubuntu_resolute
+    aetos_api: quay.io/airshipit/aetos:2026.2-ubuntu_resolute
+...

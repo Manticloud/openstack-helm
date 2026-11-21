@@ -1,0 +1,512 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Default values for aetos.
+# This is a YAML-formatted file.
+# Declare name/value pairs to be passed into your templates.
+# name: value
+
+---
+release_group: null
+
+labels:
+  api:
+    node_selector_key: openstack-control-plane
+    node_selector_value: enabled
+  job:
+    node_selector_key: openstack-control-plane
+    node_selector_value: enabled
+
+images:
+  tags:
+    ks_user: quay.io/airshipit/openstack-client:2026.2-ubuntu_resolute
+    ks_service: quay.io/airshipit/openstack-client:2026.2-ubuntu_resolute
+    ks_endpoints: quay.io/airshipit/openstack-client:2026.2-ubuntu_resolute
+    aetos_api: quay.io/airshipit/aetos:2026.2-ubuntu_resolute
+    dep_check: quay.io/airshipit/kubernetes-entrypoint:latest-ubuntu_noble
+    image_repo_sync: docker.io/docker:17.07.0
+  pull_policy: "IfNotPresent"
+  local_registry:
+    active: false
+    exclude:
+      - dep_check
+      - image_repo_sync
+
+pod:
+  # -- Extra sidecar containers and volumes to inject into the aetos-api
+  ## Deployment, e.g. a TLS-terminating sidecar. Keyed per component.
+  ## The entries are rendered through tpl, so they can reference values.
+  extraContainers:
+    aetos_api: []
+  extraVolumes:
+    aetos_api: []
+  probes:
+    api:
+      aetos-api:
+        liveness:
+          enabled: True
+          # uwsgi stats socket (conf.aetos_api_uwsgi.uwsgi.stats); served by
+          # the master, so it answers even when every worker is busy.
+          port: 1717
+          params:
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+        readiness:
+          enabled: True
+          params:
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+  security_context:
+    aetos:
+      pod:
+        runAsUser: 42424
+      container:
+        aetos_api:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+  affinity:
+    anti:
+      type:
+        default: preferredDuringSchedulingIgnoredDuringExecution
+      topologyKey:
+        default: kubernetes.io/hostname
+      weight:
+        default: 10
+  tolerations:
+    aetos:
+      enabled: false
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+  mounts:
+    aetos_api:
+      init_container: null
+      aetos_api:
+        volumeMounts:
+        volumes:
+  # -- This allows users to add Kubernetes Projected Volumes to be mounted at /etc/aetos/aetos.conf.d/
+  ## This is a list of projected volume source objects for each deployment/statefulset/daemonset/cronjob
+  ## https://kubernetes.io/docs/concepts/storage/projected-volumes/
+  etcSources:
+    aetos_api: []
+  replicas:
+    api: 1
+  lifecycle:
+    upgrades:
+      deployments:
+        revision_history: 3
+        pod_replacement_strategy: RollingUpdate
+        rolling_update:
+          max_unavailable: 1
+          max_surge: 3
+    disruption_budget:
+      api:
+        min_available: 0
+    termination_grace_period:
+      api:
+        timeout: 30
+  resources:
+    enabled: false
+    api:
+      requests:
+        memory: "128Mi"
+        cpu: "100m"
+      limits:
+        memory: "1024Mi"
+    jobs:
+      ks_endpoints:
+        requests:
+          memory: "128Mi"
+          cpu: "100m"
+        limits:
+          memory: "1024Mi"
+      ks_service:
+        requests:
+          memory: "128Mi"
+          cpu: "100m"
+        limits:
+          memory: "1024Mi"
+      ks_user:
+        requests:
+          memory: "128Mi"
+          cpu: "100m"
+        limits:
+          memory: "1024Mi"
+      image_repo_sync:
+        requests:
+          memory: "128Mi"
+          cpu: "100m"
+        limits:
+          memory: "1024Mi"
+
+network:
+  api:
+    # Pod port the Service routes to; null => Kubernetes uses the Service port.
+    # A deployment override sets this (e.g. 8443) to point at a TLS sidecar.
+    target_port: null
+    external_policy_local: false
+    node_port:
+      enabled: false
+      port: 8043
+
+dependencies:
+  dynamic:
+    common:
+      local_image_registry:
+        jobs:
+          - aetos-image-repo-sync
+        services:
+          - endpoint: node
+            service: local_image_registry
+  static:
+    api:
+      jobs:
+        - aetos-ks-user
+        - aetos-ks-endpoints
+      services:
+        - endpoint: internal
+          service: identity
+    ks_endpoints:
+      jobs:
+        - aetos-ks-service
+      services:
+        - endpoint: internal
+          service: identity
+    ks_service:
+      services:
+        - endpoint: internal
+          service: identity
+    ks_user:
+      services:
+        - endpoint: internal
+          service: identity
+    image_repo_sync:
+      services:
+        - endpoint: internal
+          service: local_image_registry
+
+conf:
+  aetos_api_uwsgi:
+    uwsgi:
+      add-header: "Connection: close"
+      buffer-size: 65535
+      die-on-term: true
+      enable-threads: true
+      exit-on-reload: false
+      hook-master-start: unix_signal:15 gracefully_kill_them_all
+      lazy-apps: true
+      log-x-forwarded-for: true
+      master: true
+      need-app: true
+      procname-prefix-spaced: "aetos-api:"
+      route-user-agent: '^kube-probe.* donotlog:'
+      thunder-lock: true
+      worker-reload-mercy: 80
+      module: aetos.wsgi.api:application
+      processes: 2
+      threads: 1
+      stats: 0.0.0.0:1717
+      stats-http: true
+  paste:
+    composite:aetos+noauth:
+      use: egg:Paste#urlmap
+      /: aetosversions_pipeline
+      /api/v1: aetosv1_noauth_pipeline
+      /healthcheck: healthcheck
+    composite:aetos+keystone:
+      use: egg:Paste#urlmap
+      /: aetosversions_pipeline
+      /api/v1: aetosv1_keystone_pipeline
+      /healthcheck: healthcheck
+    app:healthcheck:
+      use: egg:oslo.middleware#healthcheck
+      oslo_config_project: aetos
+    pipeline:aetosversions_pipeline:
+      pipeline: cors http_proxy_to_wsgi aetosversions
+    app:aetosversions:
+      paste.app_factory: aetos.app:app_factory
+      root: aetos.controllers.root.VersionsController
+    pipeline:aetosv1_keystone_pipeline:
+      pipeline: cors http_proxy_to_wsgi request_id authtoken aetosv1
+    pipeline:aetosv1_noauth_pipeline:
+      pipeline: cors http_proxy_to_wsgi request_id aetosv1
+    app:aetosv1:
+      paste.app_factory: aetos.app:app_factory
+      root: aetos.controllers.api.v1.root.V1Controller
+    filter:authtoken:
+      paste.filter_factory: keystonemiddleware.auth_token:filter_factory
+      oslo_config_project: aetos
+    filter:request_id:
+      paste.filter_factory: oslo_middleware:RequestId.factory
+    filter:cors:
+      paste.filter_factory: oslo_middleware.cors:filter_factory
+      oslo_config_project: aetos
+    filter:http_proxy_to_wsgi:
+      paste.filter_factory: oslo_middleware.http_proxy_to_wsgi:HTTPProxyToWSGI.factory
+      oslo_config_project: aetos
+  policy: {}
+  aetos:
+    DEFAULT:
+      debug: false
+      log_config_append: /etc/aetos/logging.conf
+      paste_config: /etc/aetos/api-paste.ini
+      auth_mode: keystone
+    oslo_middleware:
+      enable_proxy_headers_parsing: true
+    oslo_policy:
+      policy_file: /etc/aetos/policy.yaml
+    # -- host and port are filled from endpoints.monitoring when empty, use_tls
+    ## from its scheme when unset, and username and password from
+    ## endpoints.monitoring.auth.admin when that has a username.
+    prometheus:
+      host: ""
+      port: ""
+      project_label_name: project
+    keystone_authtoken:
+      auth_version: v3
+      auth_type: password
+      memcache_security_strategy: ENCRYPT
+      service_type: metric-storage
+  logging:
+    loggers:
+      keys:
+        - root
+        - aetos
+    handlers:
+      keys:
+        - stdout
+        - stderr
+        - "null"
+    formatters:
+      keys:
+        - context
+        - default
+    logger_root:
+      level: WARNING
+      handlers:
+        - stdout
+    logger_aetos:
+      level: INFO
+      handlers:
+        - stdout
+      qualname: aetos
+      propagate: 0
+    handler_null:
+      class: logging.NullHandler
+      formatter: default
+      args: ()
+    handler_stdout:
+      class: StreamHandler
+      args: (sys.stdout,)
+      formatter: context
+    handler_stderr:
+      class: StreamHandler
+      args: (sys.stderr,)
+      formatter: context
+    formatter_context:
+      class: oslo_log.formatters.ContextFormatter
+    formatter_default:
+      format: "%(message)s"
+
+secrets:
+  identity:
+    admin: aetos-keystone-admin
+    aetos: aetos-keystone-user
+  tls:
+    # CA bundle this chart trusts for OUTBOUND TLS calls (keystone). Null by
+    # default -> no CA is mounted and REQUESTS_CA_BUNDLE is left unset. A
+    # deployment override points this at a CA-only secret carrying just
+    # ca.crt; it is mounted at /etc/ssl/certs/openstack-helm.crt.
+    ca: null
+  oci_image_registry:
+    aetos: aetos-oci-image-registry
+
+# typically overriden by environmental
+identity:
+  openrc:
+    exclude_vars: []
+    extra_vars: []
+
+# values, but should include all endpoints
+# required by this chart
+endpoints:
+  cluster_domain_suffix: cluster.local
+  local_image_registry:
+    name: docker-registry
+    namespace: docker-registry
+    hosts:
+      default: localhost
+      internal: docker-registry
+      node: localhost
+    host_fqdn_override:
+      default: null
+    port:
+      registry:
+        node: 5000
+  oci_image_registry:
+    name: oci-image-registry
+    namespace: oci-image-registry
+    auth:
+      enabled: false
+      aetos:
+        username: aetos
+        password: password
+    hosts:
+      default: localhost
+    host_fqdn_override:
+      default: null
+    port:
+      registry:
+        default: null
+  identity:
+    name: keystone
+    auth:
+      admin:
+        region_name: RegionOne
+        username: admin
+        password: password
+        project_name: admin
+        user_domain_name: default
+        project_domain_name: default
+      aetos:
+        role: admin
+        region_name: RegionOne
+        username: aetos
+        password: password
+        project_name: service
+        user_domain_name: service
+        project_domain_name: service
+    hosts:
+      default: keystone
+      internal: keystone-api
+    host_fqdn_override:
+      default: null
+    path:
+      default: /v3
+    scheme:
+      default: 'http'
+    port:
+      api:
+        default: 80
+        internal: 5000
+  metric_storage:
+    name: aetos
+    hosts:
+      default: aetos-api
+      public: aetos
+    host_fqdn_override:
+      default: null
+    # The API is served at the root of the endpoint; clients append /api/v1.
+    path:
+      default: null
+      healthcheck: /healthcheck
+    scheme:
+      default: 'http'
+      # The probes hit uwsgi over the "service" scope, which serves plain HTTP
+      # even when an override flips the other scopes to https (TLS sidecar).
+      service: 'http'
+    port:
+      api:
+        default: 8043
+        public: 80
+  # -- The Prometheus that Aetos queries. The defaults match the prometheus
+  ## chart: its prom-metrics Service and the admin account of its auth proxy.
+  monitoring:
+    name: prometheus
+    namespace: null
+    auth:
+      admin:
+        username: admin
+        password: changeme
+    hosts:
+      default: prom-metrics
+      public: prometheus
+    host_fqdn_override:
+      default: null
+    path:
+      default: null
+    scheme:
+      default: 'http'
+    port:
+      api:
+        default: 80
+  oslo_cache:
+    auth:
+      # NOTE: this is used to define the value for keystone
+      # authtoken cache encryption key, if not set it will be populated
+      # automatically with a random value, but to take advantage of
+      # this feature all services should be set to use the same key,
+      # and memcache service.
+      memcache_secret_key: null
+    hosts:
+      default: memcached
+    host_fqdn_override:
+      default: null
+    port:
+      memcache:
+        default: 11211
+  fluentd:
+    namespace: null
+    name: fluentd
+    hosts:
+      default: fluentd-logging
+    host_fqdn_override:
+      default: null
+    path:
+      default: null
+    scheme: 'http'
+    port:
+      service:
+        default: 24224
+      metrics:
+        default: 24220
+
+network_policy:
+  aetos:
+    ingress:
+      - {}
+    egress:
+      - {}
+
+manifests:
+  configmap_bin: true
+  configmap_etc: true
+  deployment_api: true
+  job_image_repo_sync: true
+  # -- Declare this chart's keystone user, roles and catalog entry as custom
+  ## resources reconciled by the keystone chart's identity controller, instead
+  ## of running the ks_user, ks_service and ks_endpoints jobs. Those three must
+  ## be disabled: both paths write the same user's password and race on the
+  ## same catalog entry.
+  identity_entities: false
+  job_ks_endpoints: true
+  job_ks_service: true
+  job_ks_user: true
+  network_policy: false
+  pdb_api: true
+  secret_keystone: true
+  secret_registry: true
+  service_api: true
+
+# -- Extra K8s manifests to deploy. Either a list or a map of manifests.
+## Note: Supports use of custom Helm templates
+## Note: Helm replaces (instead of merging) list values when several values
+## files are combined, so if you need to define extraObjects in more than one
+## overrides file, use the map form and make sure the keys are unique across
+## those files. With the list form only the last file takes effect.
+extraObjects: {}
+...

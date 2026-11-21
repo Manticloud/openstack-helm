@@ -12,6 +12,24 @@
 # limitations under the License.
 
 - job:
+    name: openstack-helm-aetos-2026-1-ubuntu_noble
+    parent: openstack-helm-deploy
+    nodeset: openstack-helm-1node-ubuntu_noble
+    run:
+      - playbooks/deploy-env.yaml
+      - playbooks/deploy-aetos.yaml
+    vars:
+      osh_openstack_client_image_tag: "2026.1-ubuntu_noble"
+      osh_values_overrides:
+        - "2026.1-ubuntu_noble.yaml"
+        - "gateway.yaml"
+        - "identity-entities.yaml"
+    files:
+      - ^(values_overrides/)?aetos/.*
+      - ^roles/deploy-charts/tasks/aetos\.yaml$
+      - ^playbooks/deploy-aetos\.yaml
+
+- job:
     name: openstack-helm-blazar-2026-1-ubuntu_noble
     parent: openstack-helm-deploy
     nodeset: openstack-helm-3nodes-ubuntu_noble
